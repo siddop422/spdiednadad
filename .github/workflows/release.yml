@@ -47,7 +47,25 @@ jobs:
         run: npm install --no-audit --no-fund
 
       - name: Build standalone HTML
-        run: npm run build
+        run: |
+          npm run build
+          mkdir -p release/html-apk
+          cp dist/Apex-Swing.html release/html-apk/Apex-Swing.html
+
+      - name: Use JSON config for Capacitor Android
+        run: |
+          mv capacitor.config.ts capacitor.config.ts.disabled
+          cat > capacitor.config.json <<'JSON'
+          {
+            "appId": "com.siddop422.apexswing",
+            "appName": "Apex Swing",
+            "webDir": "dist",
+            "bundledWebRuntime": false,
+            "android": {
+              "allowMixedContent": false
+            }
+          }
+          JSON
 
       - name: Create and sync Android project
         run: |
@@ -60,10 +78,8 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      - name: Stage HTML and APK
+      - name: Stage APK
         run: |
-          mkdir -p release/html-apk
-          cp dist/Apex-Swing.html release/html-apk/Apex-Swing.html
           cp android/app/build/outputs/apk/debug/app-debug.apk release/html-apk/Apex-Swing-Android.apk
           cp source.tar.gz release/html-apk/Apex-Swing-Source.tar.gz
 
@@ -99,13 +115,13 @@ jobs:
       - name: Align esbuild with Vite 8
         run: npm pkg set "devDependencies.esbuild=^0.28.0"
 
+      - name: Remove unsupported custom artifact name
+        run: node -e "const fs=require('fs');const p=require('./package.json');delete p.build.win.artifactName;fs.writeFileSync('package.json',JSON.stringify(p,null,2));"
+
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Build standalone game assets
-        run: npm run build
-
-      - name: Package Windows EXEs
+      - name: Build standalone game assets and Windows EXEs
         run: npm run desktop:build
 
       - name: Upload Windows EXEs
