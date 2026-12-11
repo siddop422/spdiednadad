@@ -1,0 +1,141 @@
+name: Build Apex Swing (HTML, Android APK, Windows EXE)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apex-swing-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  html-and-apk:
+    name: Standalone HTML and Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Reassemble source archive and extract it
+        run: |
+          cat source-parts/part-*.b64 | base64 --decode > source.tar.gz
+          tar -xzf source.tar.gz
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build standalone HTML
+        run: npm run build
+
+      - name: Create and sync Android project
+        run: |
+          npx cap add android
+          npx cap sync android
+
+      - name: Build Android APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Stage HTML and APK
+        run: |
+          mkdir -p release/html-apk
+          cp dist/Apex-Swing.html release/html-apk/Apex-Swing.html
+          cp android/app/build/outputs/apk/debug/app-debug.apk release/html-apk/Apex-Swing-Android.apk
+          cp source.tar.gz release/html-apk/Apex-Swing-Source.tar.gz
+
+      - name: Upload HTML and APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Apex-Swing-HTML-and-APK
+          path: release/html-apk/*
+          if-no-files-found: error
+          retention-days: 30
+
+  windows-exe:
+    name: Windows installer and portable EXE
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Reassemble source archive and extract it
+        shell: pwsh
+        run: |
+          $parts = Get-ChildItem 'source-parts/part-*.b64' | Sort-Object Name
+          $encoded = ($parts | ForEach-Object { Get-Content -Raw $_.FullName }) -join ''
+          [IO.File]::WriteAllBytes('source.tar.gz', [Convert]::FromBase64String($encoded))
+          tar -xzf source.tar.gz
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build standalone game assets
+        run: npm run build
+
+      - name: Package Windows EXEs
+        run: npm run desktop:build
+
+      - name: Upload Windows EXEs
+        uses: actions/upload-artifact@v4
+        with:
+          name: Apex-Swing-Windows-EXE
+          path: release/windows/*.exe
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-release:
+    name: Publish downloadable release
+    runs-on: ubuntu-latest
+    needs: [html-and-apk, windows-exe]
+    steps:
+      - name: Download build outputs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: Apex-Swing-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apex-swing-build-${{ github.run_number }}
+          name: Apex Swing build ${{ github.run_number }}
+          body: |
+            Automated Apex Swing builds.
+
+            - **Windows portable EXE**: run without installing.
+            - **Windows setup EXE**: install into Windows with desktop/start-menu shortcuts.
+            - **Standalone HTML**: single-file browser build.
+            - **Android APK**: install on Android (debug-signed build).
+            - **Source archive**: complete project source.
+          files: release-assets/*
+          draft: false
+          prerelease: false
+          make_latest: true
