@@ -1,0 +1,9 @@
+{
+  "appId": "com.siddop422.apexswing",
+  "appName": "Apex Swing",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "android": {
+    "allowMixedContent": false
+  }
+}

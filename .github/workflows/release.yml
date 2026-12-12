@@ -1,4 +1,4 @@
-name: Build Apex Swing (HTML, Android APK, Windows EXE)
+name: Verify and Build Apex Swing (HTML, Android APK, Windows EXE)
 
 on:
   push:
@@ -14,17 +14,20 @@ concurrency:
 
 jobs:
   html-and-apk:
-    name: Standalone HTML and Android APK
+    name: Verify standalone HTML and Android APK
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Reassemble source archive and extract it
+      - name: Reassemble the project source
         run: |
           cat source-parts/part-*.b64 | base64 --decode > source.tar.gz
           tar -xzf source.tar.gz
+
+      - name: Apply browser packaging fix and QA checks
+        run: node build-patches/apply-build-fixes.mjs
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -40,32 +43,36 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Align esbuild with Vite 8
-        run: npm pkg set "devDependencies.esbuild=^0.28.0"
-
-      - name: Install dependencies
+      - name: Install project dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Build standalone HTML
+      - name: Run game logic tests
+        run: npm test
+
+      - name: Type-check project
+        run: npm run lint
+
+      - name: Build and validate single-ile HTML
         run: |
           npm run build
           mkdir -p release/html-apk
           cp dist/Apex-Swing.html release/html-apk/Apex-Swing.html
 
-      - name: Use JSON config for Capacitor Android
+      - name: Install Chromium smoke-test browser
         run: |
-          mv capacitor.config.ts capacitor.config.ts.disabled
-          cat > capacitor.config.json <<'JSON'
-          {
-            "appId": "com.siddop422.apexswing",
-            "appName": "Apex Swing",
-            "webDir": "dist",
-            "bundledWebRuntime": false,
-            "android": {
-              "allowMixedContent": false
-            }
-          }
-          JSON
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+
+      - name: Test desktop and mobile gameplay in Chromium
+        run: node scripts/smoke-test.mjs
+
+      - name: Upload browser test screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: Browser-QA-Evidence
+          path: release/smoke/*.png
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Create and sync Android project
         run: |
@@ -73,17 +80,27 @@ jobs:
           npx cap sync android
 
       - name: Build Android APK
+
         run: |
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      - name: Stage APK
+      - name: Stage APK and patched source archive
         run: |
           cp android/app/build/outputs/apk/debug/app-debug.apk release/html-apk/Apex-Swing-Android.apk
-          cp source.tar.gz release/html-apk/Apex-Swing-Source.tar.gz
+          tar -czf release/html-apk/Apex-Swing-Source.tar.gz \
+            --exclude='./.git' \
+            --exclude='./node_modules' \
+            --exclude='./dist' \
+            --exclude='./android' \
+            --exclude='./release' \
+            --exclude='./build-patches' \
+            --exclude='./source-parts' \
+            --exclude='./source-parts-v2' \
+            --exclude='./source.tar.gz' .
 
-      - name: Upload HTML and APK
+      - name: Upload standalone HTML, Android APK, and source
         uses: actions/upload-artifact@v4
         with:
           name: Apex-Swing-HTML-and-APK
@@ -92,14 +109,14 @@ jobs:
           retention-days: 30
 
   windows-exe:
-    name: Windows installer and portable EXE
+    name: Verify and package Windows EXEs
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Reassemble source archive and extract it
+      - name: Reassemble the project source
         shell: pwsh
         run: |
           $parts = Get-ChildItem 'source-parts/part-*.b64' | Sort-Object Name
@@ -107,21 +124,24 @@ jobs:
           [IO.File]::WriteAllBytes('source.tar.gz', [Convert]::FromBase64String($encoded))
           tar -xzf source.tar.gz
 
+      - name: Apply browser packaging and Windows build fixes
+        run: node build-patches/apply-build-fixes.mjs
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
 
-      - name: Align esbuild with Vite 8
-        run: npm pkg set "devDependencies.esbuild=^0.28.0"
-
-      - name: Remove unsupported custom artifact name
-        run: node -e "const fs=require('fs');const p=require('./package.json');delete p.build.win.artifactName;fs.writeFileSync('package.json',JSON.stringify(p,null,2));"
-
-      - name: Install dependencies
+      - name: Install project dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Build standalone game assets and Windows EXEs
+      - name: Run game logic tests
+        run: npm test
+
+      - name: Type-check project
+        run: npm run lint
+
+      - name: Build Windows portable and setup EXEs
         run: npm run desktop:build
 
       - name: Upload Windows EXEs
@@ -133,11 +153,11 @@ jobs:
           retention-days: 30
 
   publish-release:
-    name: Publish downloadable release
+    name: Publish verified download release
     runs-on: ubuntu-latest
     needs: [html-and-apk, windows-exe]
     steps:
-      - name: Download build outputs
+      - name: Download platform build artifacts
         uses: actions/download-artifact@v4
         with:
           pattern: Apex-Swing-*
@@ -147,16 +167,16 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: apex-swing-build-${{ github.run_number }}
-          name: Apex Swing build ${{ github.run_number }}
+          tag_name: apex-swing-verified-${{ github.run_number }}
+          name: Apex Swing verified build ${{ github.run_number }}
           body: |
-            Automated Apex Swing builds.
+            Verified Apex Swing packages.
 
             - **Windows portable EXE**: run without installing.
-            - **Windows setup EXE**: install into Windows with desktop/start-menu shortcuts.
-            - **Standalone HTML**: single-file browser build.
-            - **Android APK**: install on Android (debug-signed build).
-            - **Source archive**: complete project source.
+            - **Windows setup EXE**: installer with desktop and Start Menu shortcuts.
+            - **Standalone HTML**: self-contained offline browser build.
+            - **Android APK**: debug-signed package with touch controls.
+            - **Source archive**: patched project source.
           files: release-assets/*
           draft: false
           prerelease: false
