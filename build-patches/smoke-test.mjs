@@ -39,9 +39,8 @@ try {
         window.WebGLRenderingContext?.prototype,
         window.WebGL2RenderingContext?.prototype,
       ].filter(Boolean);
-      const methods = ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced'];
       for (const prototype of prototypes) {
-        for (const method of methods) {
+        for (const method of ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced']) {
           const original = prototype[method];
           if (typeof original !== 'function' || original.__apexTracked) continue;
           const wrapped = function (...args) {
@@ -70,49 +69,53 @@ try {
     if (!await canvas.evaluate(el => !!(el.getContext('webgl2') || el.getContext('webgl')))) {
       throw new Error('WebGL context failed to initialize.');
     }
-    await canvas.evaluate(el => {
-      el.addEventListener('webglcontextlost', event => {
-        window.__apexGLDiagnostics.contextLost = true;
-        event.preventDefault();
-      });
-    });
+    await canvas.evaluate(el => el.addEventListener('webglcontextlost', event => {
+      window.__apexGLDiagnostics.contextLost = true;
+      event.preventDefault();
+    }));
     if ((await page.locator('#root').innerText()).includes('function(e)')) {
       throw new Error('JavaScript source rendered as page text.');
     }
     return { context, page };
   }
 
-  async function waitForScene(page, label) {
-    try {
-      await page.waitForFunction(() => {
-        const canvas = document.querySelector('canvas[data-testid="game-canvas"]');
-        if (!canvas || !canvas.width || !canvas.height) return false;
-        const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
-        return !!gl && !gl.isContextLost() &&
-          (window.__apexGLDiagnostics?.drawCalls ?? 0) > 30;
-      }, null, { timeout: 20000, polling: 100 });
-    } catch (error) {
-      const diagnostic = await page.evaluate(() => {
-        const canvas = document.querySelector('canvas[data-testid="game-canvas"]');
-        const gl = canvas && (canvas.getContext('webgl2') || canvas.getContext('webgl'));
-        const ext = gl?.getExtension('WEBGL_debug_renderer_info');
-        const rect = canvas?.getBoundingClientRect();
-        return {
-          bodyState: document.body.dataset.state,
-          canvasWidth: canvas?.width,
-          canvasHeight: canvas?.height,
-          cssWidth: rect?.width,
-          cssHeight: rect?.height,
-          contextLost: gl?.isContextLost(),
-          contextLostEvent: window.__apexGLDiagnostics?.contextLost,
-          drawCalls: window.__apexGLDiagnostics?.drawCalls,
-          renderer: gl && gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER),
-        };
-      });
-      console.error('WEBGL_DIAGNOSTIC ' + JSON.stringify({ label, ...diagnostic }));
-      await page.screenshot({ path: path.join(evidence, label + '-render-failed.png'), fullPage: true });
-      throw new Error('WebGL did not render the scene: ' + JSON.stringify(diagnostic) + '; ' + error.message);
-    }
+  async function diagnose(page, label) {
+    return page.evaluate(label => {
+      const canvas = document.querySelector('canvas[data-testid="game-canvas"]');
+      const gl = canvas && (canvas.getContext('webgl2') || canvas.getContext('webgl'));
+      const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+      const rect = canvas?.getBoundingClientRect();
+      const style = canvas ? getComputedStyle(canvas) : null;
+      const parent = canvas?.parentElement;
+      return {
+        label,
+        state: document.body.dataset.state,
+        draws: window.__apexGLDiagnostics?.drawCalls,
+        contextLost: gl?.isContextLost(),
+        contextLostEvent: window.__apexGLDiagnostics?.contextLost,
+        renderer: gl && gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER),
+        canvas: canvas ? { width: canvas.width, height: canvas.height } : null,
+        rect: rect ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null,
+        style: style ? { display: style.display, visibility: style.visibility, opacity: style.opacity, zIndex: style.zIndex } : null,
+        parentRect: parent ? (() => {
+          const r = parent.getBoundingClientRect();
+          return { x: r.x, y: r.y, width: r.width, height: r.height };
+        })() : null,
+        centerElement: document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.className?.toString?.() || null,
+      };
+    }, label);
+  }
+
+  async function waitForDraws(page, label, minDraws) {
+    await page.waitForFunction(min => {
+      const canvas = document.querySelector('canvas[data-testid="game-canvas"]');
+      const gl = canvas && (canvas.getContext('webgl2') || canvas.getContext('webgl'));
+      return !!gl && !gl.isContextLost() &&
+        (window.__apexGLDiagnostics?.drawCalls ?? 0) >= min;
+    }, minDraws, { timeout: 15000, polling: 100 });
+    await page.waitForTimeout(1800);
+    console.log('SCENE_STATE ' + JSON.stringify(await diagnose(page, label)));
+    await page.screenshot({ path: path.join(evidence, label + '.png'), fullPage: true });
   }
 
   {
@@ -123,8 +126,7 @@ try {
     await page.getByRole('button', { name: 'Back (C)' }).click();
     await page.getByRole('button', { name: 'Enter City' }).click();
     await page.waitForFunction(() => document.body.dataset.state === 'playing');
-    await waitForScene(page, 'desktop');
-    await page.screenshot({ path: path.join(evidence, 'desktop-playing.png') });
+    await waitForDraws(page, 'desktop-playing', 100);
     await page.getByRole('button', { name: 'Pause game' }).click();
     await page.waitForFunction(() => document.body.dataset.state === 'paused');
     await page.getByRole('button', { name: 'Resume' }).click();
@@ -136,23 +138,27 @@ try {
     const { context, page } = await open({
       viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true,
     });
+    await page.waitForTimeout(1800);
+    await page.screenshot({ path: path.join(evidence, 'mobile-title.png'), fullPage: true });
+    console.log('SCENE_STATE ' + JSON.stringify(await diagnose(page, 'mobile-title')));
+    const titleDraws = (await diagnose(page, 'mobile-title')).draws ?? 0;
     await page.getByRole('button', { name: 'Enter City' }).tap();
     await page.waitForFunction(() => document.body.dataset.state === 'playing');
-    await waitForScene(page, 'mobile');
+    await waitForDraws(page, 'mobile-playing', titleDraws + 100);
     const stick = page.getByRole('group', { name: 'Movement joystick' });
     await stick.waitFor({ state: 'visible' });
+    const telemetry = await page.locator('.hud-telemetry').boundingBox();
+    const actionsBar = await page.locator('.hud-actions').boundingBox();
+    if (!telemetry || !actionsBar) throw new Error('Mobile HUD rows missing.');
+    if (telemetry.y + telemetry.height > actionsBar.y) throw new Error('Mobile HUD rows overlap.');
+    if (actionsBar.x < 0 || actionsBar.x + actionsBar.width > 390) throw new Error('Mobile HUD extends off-screen.');
+
     await page.evaluate(() => {
       window.__apexKeys = [];
       for (const type of ['keydown', 'keyup']) {
         window.addEventListener(type, event => window.__apexKeys.push(type + ':' + event.code));
       }
     });
-    const telemetry = await page.locator('.hud-telemetry').boundingBox();
-    const actionsBar = await page.locator('.hud-actions').boundingBox();
-    if (!telemetry || !actionsBar) throw new Error('Mobile HUD rows missing.');
-    if (telemetry.y + telemetry.height > actionsBar.y) throw new Error('Mobile HUD rows overlap.');
-    if (actionsBar.x < 0 || actionsBar.x + actionsBar.width > 390) throw new Error('Mobile HUD extends off-screen.');
-    await page.screenshot({ path: path.join(evidence, 'mobile-playing.png') });
     const actions = [
       ['Hold to web swing', 'KeyE'], ['Jump', 'Space'], ['Web zip', 'KeyF'],
       ['Do a trick', 'KeyQ'], ['Dive', 'ShiftLeft'],
@@ -183,7 +189,7 @@ try {
   }
 
   if (errors.length) throw new Error(errors.join('\n'));
-  console.log('PASS: offline HTML, WebGL draw calls, desktop menus/pause, mobile HUD, joystick and five touch actions.');
+  console.log('PASS: desktop and mobile scenes, desktop menus/pause, mobile HUD, joystick and five touch actions.');
 } finally {
   await browser?.close();
   await new Promise(resolve => server.close(resolve));
