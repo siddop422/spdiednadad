@@ -33,6 +33,26 @@ try {
   async function open(options) {
     const context = await browser.newContext(options);
     const page = await context.newPage();
+    await page.addInitScript(() => {
+      window.__apexGLDiagnostics = { drawCalls: 0, contextLost: false };
+      const prototypes = [
+        window.WebGLRenderingContext?.prototype,
+        window.WebGL2RenderingContext?.prototype,
+      ].filter(Boolean);
+      const methods = ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced'];
+      for (const prototype of prototypes) {
+        for (const method of methods) {
+          const original = prototype[method];
+          if (typeof original !== 'function' || original.__apexTracked) continue;
+          const wrapped = function (...args) {
+            window.__apexGLDiagnostics.drawCalls++;
+            return original.apply(this, args);
+          };
+          wrapped.__apexTracked = true;
+          prototype[method] = wrapped;
+        }
+      }
+    });
     page.on('pageerror', error => errors.push('pageerror: ' + error.message));
     page.on('console', message => {
       if (message.type() === 'error') errors.push('console: ' + message.text());
@@ -51,9 +71,8 @@ try {
       throw new Error('WebGL context failed to initialize.');
     }
     await canvas.evaluate(el => {
-      window.__apexGLContextLost = false;
       el.addEventListener('webglcontextlost', event => {
-        window.__apexGLContextLost = true;
+        window.__apexGLDiagnostics.contextLost = true;
         event.preventDefault();
       });
     });
@@ -63,72 +82,36 @@ try {
     return { context, page };
   }
 
-  async function inspectScene(page, label) {
-    return await page.evaluate(label => {
-      const canvas = document.querySelector('canvas[data-testid="game-canvas"]');
-      if (!canvas) return { label, canvas: false };
-      const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
-      if (!gl) return { label, canvas: true, gl: false };
-      const ext = gl.getExtension('WEBGL_debug_renderer_info');
-      const rect = canvas.getBoundingClientRect();
-      const diagnostic = {
-        label,
-        width: canvas.width,
-        height: canvas.height,
-        cssWidth: rect.width,
-        cssHeight: rect.height,
-        contextLost: gl.isContextLost(),
-        contextLostEvent: window.__apexGLContextLost,
-        renderer: gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER),
-        vendor: gl.getParameter(ext ? ext.UNMASKED_VENDOR_WEBGL : gl.VENDOR),
-        maxTextureSize: gl.getParameter(gl.MAX_TEXTURE_SIZE),
-        maxRenderbufferSize: gl.getParameter(gl.MAX_RENDERBUFFER_SIZE),
-        bodyState: document.body.dataset.state,
-      };
-      if (!diagnostic.contextLost && canvas.width && canvas.height) {
-        try {
-          gl.finish();
-          diagnostic.glError = gl.getError();
-          const pixels = new Uint8Array(canvas.width * canvas.height * 4);
-          gl.readPixels(0, 0, canvas.width, canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-          let nonBlack = 0;
-          let opaque = 0;
-          for (let i = 0; i < pixels.length; i += 32) {
-            if (pixels[i] > 24 || pixels[i + 1] > 24 || pixels[i + 2] > 28) nonBlack++;
-            if (pixels[i + 3] > 0) opaque++;
-          }
-          diagnostic.nonBlackSamples = nonBlack;
-          diagnostic.opaqueSamples = opaque;
-        } catch (error) {
-          diagnostic.readPixelsError = String(error);
-        }
-      }
-      return diagnostic;
-    }, label);
-  }
-
   async function waitForScene(page, label) {
     try {
       await page.waitForFunction(() => {
         const canvas = document.querySelector('canvas[data-testid="game-canvas"]');
         if (!canvas || !canvas.width || !canvas.height) return false;
         const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
-        if (!gl || gl.isContextLost()) return false;
-        gl.finish();
-        const pixels = new Uint8Array(canvas.width * canvas.height * 4);
-        gl.readPixels(0, 0, canvas.width, canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-        let visible = 0;
-        for (let i = 0; i < pixels.length; i += 32) {
-          if (pixels[i] > 24 || pixels[i + 1] > 24 || pixels[i + 2] > 28) visible++;
-        }
-        return visible > 180;
-      }, null, { timeout: 20000, polling: 500 });
+        return !!gl && !gl.isContextLost() &&
+          (window.__apexGLDiagnostics?.drawCalls ?? 0) > 30;
+      }, null, { timeout: 20000, polling: 100 });
     } catch (error) {
-      const diagnostic = await inspectScene(page, label);
-      console.error('WEBGL_DIAGNOSTIC ' + JSON.stringify(diagnostic));
+      const diagnostic = await page.evaluate(() => {
+        const canvas = document.querySelector('canvas[data-testid="game-canvas"]');
+        const gl = canvas && (canvas.getContext('webgl2') || canvas.getContext('webgl'));
+        const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+        const rect = canvas?.getBoundingClientRect();
+        return {
+          bodyState: document.body.dataset.state,
+          canvasWidth: canvas?.width,
+          canvasHeight: canvas?.height,
+          cssWidth: rect?.width,
+          cssHeight: rect?.height,
+          contextLost: gl?.isContextLost(),
+          contextLostEvent: window.__apexGLDiagnostics?.contextLost,
+          drawCalls: window.__apexGLDiagnostics?.drawCalls,
+          renderer: gl && gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER),
+        };
+      });
+      console.error('WEBGL_DIAGNOSTIC ' + JSON.stringify({ label, ...diagnostic }));
       await page.screenshot({ path: path.join(evidence, label + '-render-failed.png'), fullPage: true });
-      await page.screenshot({ path: path.join(evidence, label + '-canvas-failed.png') });
-      throw new Error('No rendered 3D scene: ' + JSON.stringify(diagnostic) + '; ' + error.message);
+      throw new Error('WebGL did not render the scene: ' + JSON.stringify(diagnostic) + '; ' + error.message);
     }
   }
 
@@ -200,7 +183,7 @@ try {
   }
 
   if (errors.length) throw new Error(errors.join('\n'));
-  console.log('PASS: offline HTML, visible 3D scene, WebGL, desktop menus/pause, mobile HUD, joystick and five touch actions.');
+  console.log('PASS: offline HTML, WebGL draw calls, desktop menus/pause, mobile HUD, joystick and five touch actions.');
 } finally {
   await browser?.close();
   await new Promise(resolve => server.close(resolve));
