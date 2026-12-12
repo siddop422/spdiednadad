@@ -1,0 +1,50 @@
+/* Apex Swing mobile HUD layout */
+@media (pointer: coarse), (max-width: 760px) {
+  .hud-telemetry {
+    top: 8px !important; left: 8px !important; right: 8px !important;
+    display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: center; gap: 6px; padding: 7px 10px !important;
+    border-radius: 12px; z-index: 30;
+  }
+  .hud-telemetry > div:nth-child(2), .hud-telemetry > div:nth-child(4) { display: none !important; }
+  .hud-telemetry > div:nth-child(1), .hud-telemetry > div:nth-child(3),
+  .hud-telemetry > div:nth-child(5) { min-width: 0; }
+  .hud-telemetry > div:nth-child(1) > div:first-child,
+  .hud-telemetry > div:nth-child(3) > div:first-child,
+  .hud-telemetry > div:nth-child(5) > div:first-child {
+    font-size: 8px; line-height: 1.1; letter-spacing: .08em;
+  }
+  .hud-telemetry > div:nth-child(1) span:first-child,
+  .hud-telemetry > div:nth-child(3) span:first-child { font-size: 19px; }
+  .hud-telemetry > div:nth-child(1) span:last-child,
+  .hud-telemetry > div:nth-child(3) span:last-child { font-size: 10px; }
+  .hud-telemetry > div:nth-child(5) > div:nth-child(2) {
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px;
+  }
+  .hud-actions {
+    top: 62px !important; left: 8px !important; right: 8px !important;
+    justify-content: flex-end; flex-wrap: nowrap; gap: 6px !important; z-index: 32;
+  }
+  .hud-actions > button {
+    width: 34px !important; min-width: 34px; height: 34px !important;
+    flex: 0 0 34px; padding: 0 !important; justify-content: center;
+  }
+  .hud-actions > button:first-child { width: 38px !important; min-width: 38px; flex-basis: 38px; }
+  .hud-actions > button:first-child span:first-child { display: none; }
+  .hud-actions > button:first-child span:last-child { font-size: 10px; }
+  .hud-actions > button:nth-child(3) span { display: none; }
+  .hud-challenge-objective {
+    top: 108px !important; left: 8px !important; right: 8px !important;
+    transform: none !important; justify-content: space-between;
+    gap: 8px !important; padding: 7px 9px !important;
+  }
+  .hud-toast {
+    top: 108px !important; left: 8px !important; transform: none !important;
+    max-width: calc(100vw - 16px); white-space: normal !important; text-align: center;
+  }
+  .hud-controls-guide {
+    top: 108px !important; left: 8px !important; right: 8px !important;
+    width: auto !important; max-height: calc(100dvh - 120px); overflow-y: auto;
+  }
+  .hud-bottom-hint { display: none !important; }
+}
